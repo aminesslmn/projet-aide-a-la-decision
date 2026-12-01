@@ -359,45 +359,61 @@ Les trois scénarios ont tous **200 étudiants et 10 établissements**, pour êt
 
 ---
 
-## 9. Partie 5 — Extension aux représentations compactes (brouillon, à faire)
+## 9. Partie 5 — Extension aux représentations compactes
 
+### 9.1 Limites de la représentation explicite
 
+Dans notre implantation actuelle, chaque agent fournit une liste explicite complète (`pref_etu` et `pref_etab`). Ce modèle ne passe plus à l'échelle dès que les affectations sont **multi-attributs**.
 
-### 9.1 Motivation
+En pratique, un étudiant ne classe pas seulement un établissement mais une combinaison de caractéristiques : `(établissement, filière, ville, alternance/initial, internat/externat)`. Avec $k$ attributs à $d$ valeurs chacun, l'espace des alternatives atteint $d^k$ combinaisons (par exemple, 5 attributs à 4 valeurs produisent déjà $1\,024$ alternatives). Il devient alors impossible :
+- **sur le plan cognitif**, de demander à un étudiant d'ordonner manuellement toutes les combinaisons ;
+- **sur le plan algorithmique**, de construire et stocker des listes exhaustives, alors qu'un établissement classe en réalité ses candidats à partir de critères structurés (moyenne, filière, entretien).
 
-Dans la réalité, un étudiant ne choisit pas seulement un établissement mais une **combinaison** : (établissement, spécialité, ville, régime internat/externat…). Avec 4 attributs de 5 valeurs, on obtient déjà 625 alternatives, et un ordre total sur ces alternatives est impossible à demander. De même, un établissement ne classe pas des milliers de candidats à la main : il applique des critères (moyenne, filière du bac, motivation…). Il faut donc des **représentations compactes** des préférences. faut voir le cours semaine 5-10 sur moodle  (partie 3 )
+Il faut donc substituer à l'énumération explicite des **représentations compactes des préférences**.
 
 ### 9.2 Architecture proposée
 
-```
-  Élicitation compacte  ──►  Module d'inférence  ──►  Gale-Shapley (inchangé)  ──►  Satisfaction
-  (CP-net, LP-tree,           (calcul du                (étudiants proposants)       (rang ou
-   GAI / additif,             « prochain meilleur                                      degré de
-   logique pondérée)          choix »)                                                 dominance)
-```
+L'algorithme de Gale-Shapley **n'a jamais besoin de la liste complète** des préférences. Dans notre fonction `gale_shapley()`, seules deux primitives (requêtes d'oracle) sont réellement sollicitées :
+1. **Côté proposant (`prochain_choix(e)`)** : renvoyer la prochaine meilleure alternative disponible non encore demandée par l'étudiant *e* (requête *next-best*).
+2. **Côté receveur (`comparer(h, e1, e2)`)** : déterminer si l'établissement *h* préfère le candidat *e1* à *e2*, afin d'identifier le moins bien classé en cas de dépassement de capacité.
 
-L'algorithme n'a jamais besoin de la liste complète. Il demande seulement à chaque étudiant son **prochain meilleur choix** et à chaque établissement une **comparaison entre deux candidats**. Ces deux opérations sont les points d'interface avec la représentation compacte.
+Le cœur de l'algorithme reste donc **inchangé** ; on intercale simplement un module d'inférence entre l'élicitation et Gale-Shapley :
+
+```text
+  Élicitation compacte  ──►  Module d'inférence              ──►  Gale-Shapley  ──►  Satisfaction
+  (LP-tree, CP-net,          • prochain_choix(e) [next-best]      (inchangé)         (adaptée au
+   GAI / additif,            • comparer(h, e1, e2)                                    formalisme)
+   logique pondérée)
+```
 
 ### 9.3 Côté étudiants
 
-| Représentation | Exemple | Utilisation dans l'algorithme |
+| Représentation | Exemple | Ordre induit & utilisation dans l'oracle |
 |---|---|---|
-| **Préférences lexicographiques / LP-trees** | « D'abord la spécialité Info > Maths ; puis, si Info, la ville Alger > Oran ; sinon … » | Ordre total. Le *k*-ième meilleur choix se calcule en temps polynomial par parcours de l'arbre, sans énumérer toutes les alternatives. Comparaison en O(nb d'attributs). |
-| **CP-nets** | « Je préfère Alger à Oran ; *si* Alger, je préfère l'externat, *sinon* l'internat » | L'alternative optimale se calcule en temps linéaire (*forward sweep*) si le réseau est acyclique. Le CP-net ne définit qu'un ordre **partiel** : on propose de générer une **extension linéaire** (tri topologique successif) pour alimenter l'algorithme. Les ex æquo ou incomparables peuvent être départagés par une règle fixée ou un tirage. |
-| **Utilité additive / GAI** | u(x) = Σ u_i(x_i) ou une somme sur des sous-ensembles d'attributs liés | Ordre (pré)total. Le prochain meilleur choix s'obtient par recherche *best-first* ou par programmation dynamique sur l'arbre de jonction GAI. |
-| **Logique pondérée / logique de pénalités** | Buts (« ville = Alger », poids 5 ; « internat », poids 2) | Le score d'une alternative est la somme des poids des buts satisfaits (ou violés). Ordre pré-total, à départager. |
+| **LP-trees** *(arbres de préférences lexicographiques)* | « D'abord la filière Info > Maths ; si Info, la ville Paris > Lyon ; sinon … » | **Ordre total.** Comparaison en $O(k)$ ($k$ attributs). Le $i$-ème meilleur choix (*next-best*) s'extrait en **temps polynomial** par parcours de l'arbre, sans énumérer les $d^k$ alternatives. |
+| **CP-nets** *(Conditional Preference networks)* | « À tout le reste égal, Paris > Lyon ; si Paris, initial > alternance, sinon l'inverse. » | **Ordre partiel.** Sur un CP-net acyclique, l'optimum est trouvé en temps linéaire (*forward sweep*). On génère une **extension linéaire** à la volée pour alimenter `prochain_choix`, en départageant les incomparables par une règle fixée. |
+| **Utilité additive / réseaux GAI** | $u(x) = \sum_i u_i(x_i)$ (ou somme sur des sous-ensembles d'attributs interdépendants pour GAI) | **Pré-ordre total.** Évaluation et comparaison directes en $O(k)$. Le prochain meilleur choix s'obtient par recherche *best-first* (A*) ou par programmation dynamique sur l'arbre de jonction GAI. |
+| **Logique pondérée** *(Penalty Logic / bases de buts)* | Buts pondérés : `(filière = Info, poids 5)`, `(alternance ∧ Lyon, poids 3)` | **Pré-ordre total** (score = somme des poids des buts satisfaits, ou pénalité des buts violés). Le `prochain_choix` se ramène à un problème d'optimisation (MaxSAT pondéré / programmation linéaire) sur les offres encore ouvertes. |
 
 ### 9.4 Côté établissements
 
-L'établissement exprime une **fonction de score** sur les attributs des candidats (note × 0,6 + filière × 0,3 + entretien × 0,1), ou un **LP-tree** (d'abord la filière, puis la note). La comparaison de deux candidats, seule opération utilisée par l'algorithme, devient un calcul direct. Les quotas (par exemple de boursiers) se traduisent par des capacités par catégorie.
+Un établissement n'exprime généralement pas une liste manuelle mais une règle d'évaluation sur les attributs des candidats :
+- **Fonction d'utilité additive (score pondéré)** : par exemple $\text{score}(e) = 0{,}6 \cdot \text{moyenne} + 0{,}3 \cdot \text{filière} + 0{,}1 \cdot \text{entretien}$, qui permet une comparaison directe en $O(k)$ dans `comparer(h, e1, e2)`.
+- **LP-tree** : sélection hiérarchique stricte (d'abord la filière du bac, puis la moyenne générale, puis une note de spécialité).
+- **Quotas** : les priorités réglementaires (boursiers, secteurs géographiques) se modélisent par des capacités réservées par catégorie ou par des bonus dans la fonction de score.
 
-### 9.5 Conséquences et points de vigilance
+En pratique, une **architecture hybride** — un LP-tree ou un CP-net acyclique côté étudiants (élicitation simple et naturelle) couplé à une fonction de score additive côté établissements — offre le meilleur compromis entre expressivité, lisibilité et temps de calcul.
 
-- **Stabilité** : si chaque représentation produit un ordre total strict (après départage), l'algorithme et ses garanties (stabilité, optimalité, non-manipulabilité) restent inchangés.
-- **Ordres partiels / indifférences** : plusieurs notions de stabilité existent alors (faible, forte, super-stabilité). La stabilité faible existe toujours (par départage). La recherche d'une affectation stable *maximum* avec indifférences est NP-difficile : il faut choisir le départage avec soin.
-- **Complexité** : les requêtes de dominance dans un CP-net général sont PSPACE-complètes. On se limite donc aux CP-nets acycliques ou arborescents et aux LP-trees, où les opérations utiles sont polynomiales.
-- **Mesure de satisfaction adaptée** : le rang *r* devient la position dans l'extension linéaire. On peut aussi définir un score qualitatif, par exemple le nombre d'alternatives qui dominent strictement l'alternative obtenue, normalisé, ou la fraction des buts pondérés satisfaits.
-- **Élicitation** : l'interface pose des questions simples (importance des attributs, préférences conditionnelles), ce qui réduit fortement la charge cognitive par rapport à un classement complet.
+### 9.5 Impacts théoriques et adaptation de la satisfaction
+
+- **Ordre total strict** *(LP-tree strict, utilité sans ex æquo)* : toutes les garanties de Gale-Shapley sont conservées (terminaison, stabilité, optimalité pour le côté proposant et non-manipulabilité).
+- **Indifférences et ordres partiels** *(utilité avec ex æquo, logique pondérée, CP-nets)* : la stabilité se décline en trois notions (**faible**, **forte** et **super-stabilité**). La stabilité faible existe toujours et s'obtient en temps polynomial par départage (*tie-breaking*) ou choix d'une extension linéaire ; en revanche, avec listes incomplètes et indifférences (problème *SMTI*), maximiser le nombre d'étudiants affectés sous stabilité faible est **NP-difficile**. Le choix de la règle de départage (loterie unique, loterie par établissement, critère secondaire) devient donc déterminant.
+- **Complexité** : les requêtes de dominance étant PSPACE-complètes dans un CP-net général, on se restreint aux CP-nets acycliques (ou arborescents) et aux LP-trees afin de conserver des opérations polynomiales.
+- **Adaptation des mesures de satisfaction** : la formule $s(r) = 1 - \frac{r}{L-1}$ de la partie 3 ne s'applique plus directement lorsque $L$ est exponentiel ou que l'ordre est partiel. On conserve tous nos indicateurs agrégés (moyenne, minimum de Rawls, Gini, taux de remplissage, satisfaction globale) en adaptant uniquement le score individuel $s \in [0, 1]$ :
+  - *Formalismes quantitatifs (additif / GAI, logique pondérée)* : normalisation sur les offres disponibles, captant en plus l'**intensité** des préférences :
+    $$s(x) = \frac{u(x) - u_{\min}}{u_{\max} - u_{\min}}$$
+  - *Formalismes qualitatifs (LP-trees, CP-nets)* : proportion d'alternatives réellement ouvertes $\mathcal{A}$ qui ne dominent pas strictement l'affectation obtenue $x$ :
+    $$s(x) = 1 - \frac{|\{y \in \mathcal{A} \mid y \succ x\}|}{|\mathcal{A}| - 1}$$
 
 ---
 
